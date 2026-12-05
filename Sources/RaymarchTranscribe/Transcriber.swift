@@ -1,0 +1,32 @@
+import FluidAudio
+import Foundation
+
+/// Parakeet TDT 0.6B v3 through FluidAudio's Core ML models.
+enum Transcriber {
+    /// $RAYMARCH_TRANSCRIBE_MODELS, else the folder FluidAudio keeps v3 in. FluidAudio fetches
+    /// files missing from it the first time.
+    static var modelDir: URL {
+        if let p = ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_MODELS"], !p.isEmpty {
+            return URL(fileURLWithPath: (p as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FluidAudio/Models/parakeet-tdt-0.6b-v3", isDirectory: true)
+    }
+
+    static func load() async throws -> AsrManager {
+        let models = try await AsrModels.load(from: modelDir, version: .v3)
+        let manager = AsrManager(config: .default)
+        try await manager.loadModels(models)
+        return manager
+    }
+
+    static func transcribe(_ url: URL, with manager: AsrManager) async throws -> String {
+        let samples = try AudioConverter().resampleAudioFile(path: url.path)
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        FileHandle.standardError.write(Data("\(samples.count / 16000) s, peak \(peak)\n".utf8))
+        guard samples.count >= 16000 / 4 else { return "" }   // under a quarter second
+        var state = try TdtDecoderState(decoderLayers: 2)
+        let result = try await manager.transcribe(samples, decoderState: &state)
+        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
