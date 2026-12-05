@@ -22,12 +22,17 @@ enum Transcriber {
 
     static func transcribe(_ url: URL, with manager: AsrManager) async throws -> String {
         guard FileManager.default.fileExists(atPath: url.path) else { return "" }
-        let samples = try AudioConverter().resampleAudioFile(path: url.path)
-        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
-        FileHandle.standardError.write(Data("\(samples.count / 16000) s, peak \(peak)\n".utf8))
+        return try await transcribe(samples: AudioConverter().resampleAudioFile(path: url.path), with: manager)
+    }
+
+    /// 16 kHz mono samples.
+    static func transcribe(samples: [Float], with manager: AsrManager) async throws -> String {
         guard samples.count >= 16000 / 4 else { return "" }   // under a quarter second
+        // Silence padding on both ends: the model drops words that start or end right at the edge.
+        let pad = [Float](repeating: 0, count: 16000 / 4)
+        let input = pad + Audio.normalized(samples) + pad
         var state = try TdtDecoderState(decoderLayers: 2)
-        let result = try await manager.transcribe(samples, decoderState: &state)
+        let result = try await manager.transcribe(input, decoderState: &state)
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

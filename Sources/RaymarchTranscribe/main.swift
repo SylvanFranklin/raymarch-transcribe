@@ -1,3 +1,4 @@
+import FluidAudio
 import Foundation
 
 let usage = """
@@ -8,6 +9,8 @@ usage: raymarch-transcribe <command>
                       (default; the Mac's own microphone, so AirPods keep full audio
                       quality), default (the system input) or part of a device name;
                       also $RAYMARCH_TRANSCRIBE_DEVICE
+  serve [--device D]  stay running for Raymarch: models loaded, recording starts at once;
+                      stdin lines start, stop, cancel; JSON lines out
   devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
   history [--json] [--limit N]
@@ -17,6 +20,7 @@ usage: raymarch-transcribe <command>
   path                where the history and models are
 
 Models: $RAYMARCH_TRANSCRIBE_MODELS, else ~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3
+Last recording as heard: <history dir>/last.wav
 History: $XDG_DATA_HOME/raymarch-transcribe/history.jsonl (default ~/.local/share)
 """
 
@@ -66,8 +70,7 @@ final class Stop: @unchecked Sendable {
     }
 }
 
-func record(_ args: [String]) async {
-    let stop = Stop()
+func device(_ args: [String]) -> InputDevice? {
     var spec = ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_DEVICE"] ?? "builtin"
     if let i = args.firstIndex(of: "--device") {
         guard i + 1 < args.count else { fail("--device needs builtin, default or a device name") }
@@ -75,23 +78,83 @@ func record(_ args: [String]) async {
     }
     let device = InputDevice.find(spec)
     if device == nil && spec.lowercased() != "default" { fail("no input device matches \(spec); have: \(InputDevice.all().map(\.name).joined(separator: ", "))") }
-    guard await Recorder.permission() else { fail("no microphone permission") }
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("raymarch-transcribe-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: url) }
-    let recorder = Recorder(url: url, device: device)
-    // Models load while recording, so stopping only waits for the transcription.
+    return device
+}
+
+/// The last recording, as heard (before normalizing), for checking a bad transcription.
+nonisolated var lastAudio: URL { History.dir.appendingPathComponent("last.wav") }
+
+/// Transcribes, keeps and returns an entry for a recording.
+func finish(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
+    try? FileManager.default.createDirectory(at: History.dir, withIntermediateDirectories: true)
+    Audio.write(samples, to: lastAudio)
+    let text = try await Transcriber.transcribe(samples: samples, with: manager)
+    let entry = Entry(id: UUID().uuidString, date: Date(), duration: Double(samples.count) / 16000, text: text)
+    if !text.isEmpty { try History.append(entry) }
+    return entry
+}
+
+func record(_ args: [String]) async {
+    let stop = Stop()
+    let dev = device(args)
+    guard await Capture.permission() else { fail("no microphone permission") }
     let loading = Task { try await Transcriber.load() }
-    do { try recorder.start() } catch { fail("could not record: \(error)") }
-    FileHandle.standardError.write(Data("recording; send SIGINT to stop\n".utf8))
+    let capture: Capture
+    do { capture = try Capture(device: dev) } catch { fail("could not record: \(error)") }
+    capture.onLive = { ms in FileHandle.standardError.write(Data("live after \(ms) ms: \(capture.deviceName)\n".utf8)) }
+    capture.start()
     await stop.wait()
-    let duration = await recorder.stop()
-    do {
-        let manager = try await loading.value
-        let text = try await Transcriber.transcribe(url, with: manager)
-        let entry = Entry(id: UUID().uuidString, date: Date(), duration: duration, text: text)
-        if !text.isEmpty { try History.append(entry) }
-        print(json(entry))
-    } catch { fail("\(error)") }
+    let samples = capture.stop()
+    do { print(json(try await finish(samples, with: try await loading.value))) } catch { fail("\(error)") }
+}
+
+/// Stays running for Raymarch with the models loaded and the device set up, so recording starts at once.
+/// Reads lines on stdin: "start", "stop" (after a short tail, so the last word is kept), "cancel".
+/// Writes JSON lines: {"event":"ready"}, {"event":"live","ms":N}, {"event":"done","entry":{…}},
+/// {"event":"error","message":"…"}. Exits when stdin closes.
+func serve(_ args: [String]) async {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    func emit(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+        print(String(decoding: data, as: UTF8.self))
+    }
+    let dev = device(args)
+    guard await Capture.permission() else { emit(["event": "error", "message": "no microphone permission"]); exit(1) }
+    let capture: Capture
+    do { capture = try Capture(device: dev) } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
+    capture.onLive = { ms in emit(["event": "live", "ms": ms]) }
+    let manager: AsrManager
+    do { manager = try await Transcriber.load() } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
+    emit(["event": "ready", "device": capture.deviceName])
+    let tail = 0.3
+    for await line in stdinLines() {
+        switch line.trimmingCharacters(in: .whitespaces) {
+        case "start":
+            capture.start()
+        case "stop":
+            try? await Task.sleep(nanoseconds: UInt64(tail * 1e9))
+            let samples = capture.stop()
+            do {
+                let entry = try await finish(samples, with: manager)
+                let object = try JSONSerialization.jsonObject(with: History.encoder.encode(entry))
+                emit(["event": "done", "entry": object])
+            } catch { emit(["event": "error", "message": "\(error)"]) }
+        case "cancel":
+            _ = capture.stop()
+        case "": break
+        default: emit(["event": "error", "message": "unknown command \(line)"])
+        }
+    }
+    exit(0)
+}
+
+func stdinLines() -> AsyncStream<String> {
+    AsyncStream { continuation in
+        Thread.detachNewThread {
+            while let line = readLine() { continuation.yield(line) }
+            continuation.finish()
+        }
+    }
 }
 
 func transcribeFiles(_ paths: [String]) async {
@@ -136,6 +199,7 @@ func history(_ args: [String]) {
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
 case "record": await record(Array(args.dropFirst()))
+case "serve": await serve(Array(args.dropFirst()))
 case "devices":
     for d in InputDevice.all() { print(d.name + (d.builtIn ? "\t(builtin)" : "")) }
 case "file": await transcribeFiles(Array(args.dropFirst()))

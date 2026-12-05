@@ -16,12 +16,18 @@ Models load from `~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0
 
 ```sh
 raymarch-transcribe record           # record until SIGINT/SIGTERM, then print the entry as JSON
+raymarch-transcribe serve            # stay running for Raymarch: models loaded, recording starts in ~40 ms
+raymarch-transcribe devices          # input devices; record/serve take --device builtin|default|<name>
 raymarch-transcribe file talk.m4a    # transcribe files
 raymarch-transcribe history [--json] [--limit N]
 raymarch-transcribe last             # newest text
 raymarch-transcribe clear
 raymarch-transcribe path
 ```
+
+Recording uses the Mac's own microphone by default, so AirPods keep full audio quality. Quiet audio
+is normalized and padded with silence before transcription. The last recording, as heard, is kept
+as `last.wav` beside the history.
 
 History: `$XDG_DATA_HOME/raymarch-transcribe/history.jsonl` (default `~/.local/share`), one
 `{"id","date","duration","text"}` object per line. Empty transcriptions are not kept.
