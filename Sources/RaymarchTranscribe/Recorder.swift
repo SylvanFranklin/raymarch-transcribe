@@ -1,15 +1,19 @@
 import AVFoundation
 import Foundation
 
-/// Records the default input device to a file in its own format.
-final class Recorder {
-    private let engine = AVAudioEngine()
-    private var file: AVAudioFile?
+/// Records one input device to a 16 kHz mono WAV file with AVCaptureSession, which opens only that
+/// device: recording the Mac's microphone leaves AirPods playing at full quality.
+final class Recorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
+    private let session = AVCaptureSession()
+    private let output = AVCaptureAudioFileOutput()
     let url: URL
-    private(set) var frames: AVAudioFramePosition = 0
-    private var sampleRate = 16000.0
+    /// nil records the system's default input.
+    let device: InputDevice?
+    private let lock = NSLock()
+    private var finished = false
+    private var waiter: CheckedContinuation<Void, Never>?
 
-    init(url: URL) { self.url = url }
+    init(url: URL, device: InputDevice?) { self.url = url; self.device = device }
 
     static func permission() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -20,30 +24,49 @@ final class Recorder {
     }
 
     func start() throws {
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw Failure("no microphone input") }
-        sampleRate = format.sampleRate
-        let out = try AVAudioFile(forWriting: url, settings: format.settings,
-                                  commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-        file = out
-        let lock = NSLock()
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            lock.lock(); defer { lock.unlock() }
-            guard let self, let file = self.file else { return }
-            do { try file.write(from: buffer); self.frames += AVAudioFramePosition(buffer.frameLength) }
-            catch { FileHandle.standardError.write(Data("raymarch-transcribe: write failed: \(error)\n".utf8)) }
-        }
-        engine.prepare()
-        try engine.start()
+        let capture = device.flatMap { AVCaptureDevice(uniqueID: $0.uid) } ?? AVCaptureDevice.default(for: .audio)
+        guard let capture else { throw Failure("no microphone") }
+        let input = try AVCaptureDeviceInput(device: capture)
+        session.beginConfiguration()
+        guard session.canAddInput(input), session.canAddOutput(output) else { throw Failure("could not open \(capture.localizedName)") }
+        session.addInput(input)
+        session.addOutput(output)
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        session.commitConfiguration()
+        session.startRunning()
+        output.startRecording(to: url, outputFileType: .wav, recordingDelegate: self)
+        FileHandle.standardError.write(Data("input: \(capture.localizedName)\n".utf8))
     }
 
-    /// Stops and closes the file; returns seconds recorded.
-    func stop() -> Double {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        file = nil
-        return Double(frames) / sampleRate
+    /// Stops, waits for the file to be closed and returns seconds recorded.
+    func stop() async -> Double {
+        let seconds = output.recordedDuration.seconds
+        if output.isRecording {
+            output.stopRecording()
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if finished { lock.unlock(); c.resume(); return }
+                waiter = c
+                lock.unlock()
+            }
+        }
+        session.stopRunning()
+        return seconds.isFinite ? seconds : 0
+    }
+
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        if let error { FileHandle.standardError.write(Data("recording ended: \(error.localizedDescription)\n".utf8)) }
+        lock.lock()
+        finished = true
+        let w = waiter
+        waiter = nil
+        lock.unlock()
+        w?.resume()
     }
 }
 

@@ -3,8 +3,12 @@ import Foundation
 let usage = """
 usage: raymarch-transcribe <command>
 
-  record              record the microphone until SIGINT or SIGTERM, then transcribe;
-                      prints the entry as JSON and adds it to the history
+  record [--device D] record the microphone until SIGINT or SIGTERM, then transcribe;
+                      prints the entry as JSON and adds it to the history. D: builtin
+                      (default; the Mac's own microphone, so AirPods keep full audio
+                      quality), default (the system input) or part of a device name;
+                      also $RAYMARCH_TRANSCRIBE_DEVICE
+  devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
   history [--json] [--limit N]
                       past transcriptions, newest first
@@ -25,38 +29,62 @@ func json(_ entry: Entry) -> String {
     String(decoding: (try? History.encoder.encode(entry)) ?? Data(), as: UTF8.self)
 }
 
-/// Waits for SIGINT or SIGTERM.
-func untilSignal() async {
-    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-        var sources: [DispatchSourceSignal] = []
-        var fired = false
+/// Catches SIGINT and SIGTERM from the moment it is made, so a stop sent while models load is kept.
+final class Stop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var sources: [DispatchSourceSignal] = []
+
+    init() {
         let queue = DispatchQueue(label: "signals")
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
             let s = DispatchSource.makeSignalSource(signal: sig, queue: queue)
-            s.setEventHandler {
-                guard !fired else { return }
-                fired = true
-                sources.forEach { $0.cancel() }
-                done.resume()
-            }
+            s.setEventHandler { [unowned self] in fire() }
             s.resume()
             sources.append(s)
         }
     }
+
+    private func fire() {
+        lock.lock()
+        fired = true
+        let w = waiter
+        waiter = nil
+        lock.unlock()
+        w?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if fired { lock.unlock(); c.resume(); return }
+            waiter = c
+            lock.unlock()
+        }
+    }
 }
 
-func record() async {
+func record(_ args: [String]) async {
+    let stop = Stop()
+    var spec = ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_DEVICE"] ?? "builtin"
+    if let i = args.firstIndex(of: "--device") {
+        guard i + 1 < args.count else { fail("--device needs builtin, default or a device name") }
+        spec = args[i + 1]
+    }
+    let device = InputDevice.find(spec)
+    if device == nil && spec.lowercased() != "default" { fail("no input device matches \(spec); have: \(InputDevice.all().map(\.name).joined(separator: ", "))") }
     guard await Recorder.permission() else { fail("no microphone permission") }
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("raymarch-transcribe-\(UUID().uuidString).caf")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("raymarch-transcribe-\(UUID().uuidString).wav")
     defer { try? FileManager.default.removeItem(at: url) }
-    let recorder = Recorder(url: url)
+    let recorder = Recorder(url: url, device: device)
     // Models load while recording, so stopping only waits for the transcription.
     let loading = Task { try await Transcriber.load() }
     do { try recorder.start() } catch { fail("could not record: \(error)") }
     FileHandle.standardError.write(Data("recording; send SIGINT to stop\n".utf8))
-    await untilSignal()
-    let duration = recorder.stop()
+    await stop.wait()
+    let duration = await recorder.stop()
     do {
         let manager = try await loading.value
         let text = try await Transcriber.transcribe(url, with: manager)
@@ -107,7 +135,9 @@ func history(_ args: [String]) {
 
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
-case "record": await record()
+case "record": await record(Array(args.dropFirst()))
+case "devices":
+    for d in InputDevice.all() { print(d.name + (d.builtIn ? "\t(builtin)" : "")) }
 case "file": await transcribeFiles(Array(args.dropFirst()))
 case "history": history(Array(args.dropFirst()))
 case "last":

@@ -21,6 +21,7 @@ enum Transcriber {
     }
 
     static func transcribe(_ url: URL, with manager: AsrManager) async throws -> String {
+        guard FileManager.default.fileExists(atPath: url.path) else { return "" }
         let samples = try AudioConverter().resampleAudioFile(path: url.path)
         let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
         FileHandle.standardError.write(Data("\(samples.count / 16000) s, peak \(peak)\n".utf8))
