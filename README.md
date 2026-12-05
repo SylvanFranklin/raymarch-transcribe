@@ -1,13 +1,16 @@
 # raymarch-transcribe
 
-Speech to text for [Raymarch](../raymarch) with NVIDIA Parakeet TDT 0.6B v3, on device through
+Speech to text plugin for [Raymarch](https://github.com/SylvanFranklin/raymarch) with NVIDIA Parakeet TDT 0.6B v3, on device through
 [FluidAudio](https://github.com/FluidInference/FluidAudio) Core ML models (Apple Neural Engine).
 
 ## Install
 
 ```sh
-make install        # builds and copies raymarch-transcribe to ~/.local/bin
+brew install sylvanfranklin/raymarch/raymarch-transcribe   # Apple Silicon, macOS 14 or later
 ```
+
+From source: `make install` builds and copies raymarch-transcribe to `~/.local/bin`.
+`make release VERSION=x.y.z` publishes a new version to the tap.
 
 Models load from `~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3`
 (`$RAYMARCH_TRANSCRIBE_MODELS` to change). FluidAudio fetches missing files on first use.
