@@ -8,6 +8,8 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
     private let session = AVCaptureSession()
     private let output = AVCaptureAudioDataOutput()
     private let queue = DispatchQueue(label: "capture")
+    /// Starts and stops the session, in order, off the caller's path.
+    private let control = DispatchQueue(label: "capture.control")
     private let lock = NSLock()
     private var samples: [Float] = []
     private var recording = false
@@ -50,18 +52,44 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         recording = true
         startedAt = Date()
         lock.unlock()
-        session.startRunning()
+        control.sync { session.startRunning() }   // after a stop still running there
     }
 
-    /// Stops the device and returns what was recorded.
+    /// Stops the device and returns what was recorded. The device stops on `control`, so this returns at once.
     func stop() -> [Float] {
         lock.lock()
         recording = false
         let out = samples
         samples = []
         lock.unlock()
-        session.stopRunning()
+        control.async { [session] in session.stopRunning() }
         return out
+    }
+
+    /// Waits after the hotkey is let go so the last word is kept: at least 50 ms (audio still in flight),
+    /// then until the last 150 ms are quiet, at most 300 ms. People mostly stop talking before they let go,
+    /// so this is usually 50 ms, not a fixed 300.
+    func tail() async {
+        let begin = Date()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        while Date().timeIntervalSince(begin) < 0.3 {
+            if quiet(last: 16000 * 150 / 1000) { return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    /// The last `n` samples peak under a tenth of the recording's peak (or are near silence).
+    private func quiet(last n: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard samples.count > n else { return false }
+        var all: Float = 0, end: Float = 0
+        for (i, s) in samples.enumerated() {
+            let a = abs(s)
+            all = max(all, a)
+            if i >= samples.count - n { end = max(end, a) }
+        }
+        return end < max(all * 0.1, 0.002)
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {

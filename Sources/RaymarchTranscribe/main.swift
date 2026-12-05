@@ -84,13 +84,23 @@ func device(_ args: [String]) -> InputDevice? {
 /// The last recording, as heard (before normalizing), for checking a bad transcription.
 nonisolated var lastAudio: URL { History.dir.appendingPathComponent("last.wav") }
 
-/// Transcribes, keeps and returns an entry for a recording.
-func finish(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
+/// Transcribes and returns an entry for a recording.
+func transcribe(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
+    let text = try await Transcriber.transcribe(samples: samples, with: manager)
+    return Entry(id: UUID().uuidString, date: Date(), duration: Double(samples.count) / 16000, text: text)
+}
+
+/// Adds the entry to the history and keeps the audio as last.wav.
+func keep(_ entry: Entry, _ samples: [Float]) throws {
     try? FileManager.default.createDirectory(at: History.dir, withIntermediateDirectories: true)
     Audio.write(samples, to: lastAudio)
-    let text = try await Transcriber.transcribe(samples: samples, with: manager)
-    let entry = Entry(id: UUID().uuidString, date: Date(), duration: Double(samples.count) / 16000, text: text)
-    if !text.isEmpty { try History.append(entry) }
+    if !entry.text.isEmpty { try History.append(entry) }
+}
+
+/// Transcribes, keeps and returns an entry for a recording.
+func finish(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
+    let entry = try await transcribe(samples, with: manager)
+    try keep(entry, samples)
     return entry
 }
 
@@ -109,7 +119,8 @@ func record(_ args: [String]) async {
 }
 
 /// Stays running for Raymarch with the models loaded and the device set up, so recording starts at once.
-/// Reads lines on stdin: "start", "stop" (after a short tail, so the last word is kept), "cancel".
+/// Reads lines on stdin: "start", "stop" (after a tail that ends when the speaker is quiet, so the last
+/// word is kept without a fixed wait), "cancel".
 /// Writes JSON lines: {"event":"ready"}, {"event":"live","ms":N}, {"event":"done","entry":{…}},
 /// {"event":"error","message":"…"}. Exits when stdin closes.
 func serve(_ args: [String]) async {
@@ -126,18 +137,18 @@ func serve(_ args: [String]) async {
     let manager: AsrManager
     do { manager = try await Transcriber.load() } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
     emit(["event": "ready", "device": capture.deviceName])
-    let tail = 0.3
     for await line in stdinLines() {
         switch line.trimmingCharacters(in: .whitespaces) {
         case "start":
             capture.start()
         case "stop":
-            try? await Task.sleep(nanoseconds: UInt64(tail * 1e9))
+            await capture.tail()
             let samples = capture.stop()
             do {
-                let entry = try await finish(samples, with: manager)
+                let entry = try await transcribe(samples, with: manager)
                 let object = try JSONSerialization.jsonObject(with: History.encoder.encode(entry))
                 emit(["event": "done", "entry": object])
+                try keep(entry, samples)   // after done: the text is pasted first
             } catch { emit(["event": "error", "message": "\(error)"]) }
         case "cancel":
             _ = capture.stop()
