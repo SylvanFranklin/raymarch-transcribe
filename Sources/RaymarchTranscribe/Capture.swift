@@ -3,7 +3,9 @@ import Foundation
 
 /// Captures one input device as 16 kHz mono Float32 samples in memory. The session is set up once,
 /// so starting only starts the device; AVCaptureSession opens only that device, so recording the Mac's
-/// microphone leaves AirPods playing at full quality.
+/// microphone leaves AirPods playing at full quality. `warm` keeps the device running between recordings:
+/// a recording starts at once, with the last `preroll` seconds before it, so a word said with the
+/// keypress is kept. macOS shows the microphone as in use all the time.
 final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let session = AVCaptureSession()
     private let output = AVCaptureAudioDataOutput()
@@ -13,12 +15,18 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
     private let lock = NSLock()
     private var samples: [Float] = []
     private var recording = false
+    private var announced = false
     private var startedAt: Date?
+    let warm: Bool
+    /// While warm and not recording: the newest audio, at most `prerollCount` samples.
+    private var preroll: [Float] = []
+    private static let prerollCount = 16000 * 3 / 10
     /// Called once per recording, when the first audio arrives: the microphone is live.
     var onLive: ((_ afterMs: Int) -> Void)?
     let deviceName: String
 
-    init(device: InputDevice?) throws {
+    init(device: InputDevice?, warm: Bool = false) throws {
+        self.warm = warm
         let capture = device.flatMap { AVCaptureDevice(uniqueID: $0.uid) } ?? AVCaptureDevice.default(for: .audio)
         guard let capture else { throw Failure("no microphone") }
         deviceName = capture.localizedName
@@ -35,6 +43,7 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         ]
         output.setSampleBufferDelegate(self, queue: queue)
         session.commitConfiguration()
+        if warm { control.async { [session] in session.startRunning() } }
     }
 
     static func permission() async -> Bool {
@@ -47,12 +56,16 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
 
     func start() {
         lock.lock()
-        samples = []
+        samples = warm ? preroll : []
+        preroll = []
         samples.reserveCapacity(16000 * 30)
         recording = true
+        announced = !samples.isEmpty   // warm and running: live already
         startedAt = Date()
         lock.unlock()
-        control.sync { session.startRunning() }   // after a stop still running there
+        if announced { onLive?(0) }
+        // After a stop still running there; warm, only if the device stopped (sleep, unplugged).
+        control.sync { if !session.isRunning { session.startRunning() } }
     }
 
     /// Stops the device and returns what was recorded. The device stops on `control`, so this returns at once.
@@ -62,7 +75,7 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         let out = samples
         samples = []
         lock.unlock()
-        control.async { [session] in session.stopRunning() }
+        if !warm { control.async { [session] in session.stopRunning() } }
         return out
     }
 
@@ -98,8 +111,16 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         var chunk = [Float](repeating: 0, count: bytes / MemoryLayout<Float>.size)
         guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes, destination: &chunk) == kCMBlockBufferNoErr else { return }
         lock.lock()
-        guard recording else { lock.unlock(); return }
-        let first = samples.isEmpty
+        guard recording else {
+            if warm {
+                preroll.append(contentsOf: chunk)
+                if preroll.count > Self.prerollCount { preroll.removeFirst(preroll.count - Self.prerollCount) }
+            }
+            lock.unlock()
+            return
+        }
+        let first = !announced
+        announced = true
         samples.append(contentsOf: chunk)
         let started = startedAt
         lock.unlock()

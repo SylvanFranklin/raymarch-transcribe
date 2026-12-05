@@ -20,6 +20,7 @@ Models load from `~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0
 ```sh
 raymarch-transcribe record           # record until SIGINT/SIGTERM, then print the entry as JSON
 raymarch-transcribe serve            # stay running for Raymarch: models loaded, recording starts in ~40 ms
+raymarch-transcribe serve --warm     # also keep the microphone on: recording starts at once, with 0.3 s before it
 raymarch-transcribe devices          # input devices; record/serve take --device builtin|default|<name>
 raymarch-transcribe file talk.m4a    # transcribe files
 raymarch-transcribe history [--json] [--limit N]

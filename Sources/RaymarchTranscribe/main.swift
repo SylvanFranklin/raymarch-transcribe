@@ -9,8 +9,11 @@ usage: raymarch-transcribe <command>
                       (default; the Mac's own microphone, so AirPods keep full audio
                       quality), default (the system input) or part of a device name;
                       also $RAYMARCH_TRANSCRIBE_DEVICE
-  serve [--device D]  stay running for Raymarch: models loaded, recording starts at once;
-                      stdin lines start, stop, cancel; JSON lines out
+  serve [--device D] [--warm]
+                      stay running for Raymarch: models loaded, recording starts at once;
+                      stdin lines start, stop, cancel; JSON lines out. --warm keeps the
+                      microphone on between recordings: no start delay, and 0.3 s before
+                      start is kept
   devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
   history [--json] [--limit N]
@@ -132,7 +135,7 @@ func serve(_ args: [String]) async {
     let dev = device(args)
     guard await Capture.permission() else { emit(["event": "error", "message": "no microphone permission"]); exit(1) }
     let capture: Capture
-    do { capture = try Capture(device: dev) } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
+    do { capture = try Capture(device: dev, warm: args.contains("--warm")) } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
     capture.onLive = { ms in emit(["event": "live", "ms": ms]) }
     let manager: AsrManager
     do { manager = try await Transcriber.load() } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
