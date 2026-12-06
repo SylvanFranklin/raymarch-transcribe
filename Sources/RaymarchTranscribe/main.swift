@@ -14,13 +14,19 @@ usage: raymarch-transcribe <command>
                       stdin lines start, stop, cancel; JSON lines out. --warm keeps the
                       microphone on between recordings: no start delay, and 0.3 s before
                       start is kept
+                      stdin "vocabulary <json>" sets the vocabulary
   devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
+  correct [text]      apply the vocabulary to text (else stdin)
   history [--json] [--limit N]
                       past transcriptions, newest first
   last                the text of the newest transcription
   clear               delete the history
   path                where the history and models are
+
+Vocabulary (record, serve, file, correct): --vocabulary JSON, else $RAYMARCH_TRANSCRIBE_VOCABULARY;
+  {"words":["Raymarch"],"replacements":{"Sylvan":["silvan","sylvain"]}}. words keep their spelling in
+  any case, with or without spaces or hyphens; replacements fix what the model writes instead.
 
 Models: $RAYMARCH_TRANSCRIBE_MODELS, else ~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3
 Last recording as heard: <history dir>/last.wav
@@ -84,12 +90,35 @@ func device(_ args: [String]) -> InputDevice? {
     return device
 }
 
+/// Spellings fixed in every transcription: --vocabulary JSON, else $RAYMARCH_TRANSCRIBE_VOCABULARY;
+/// serve also takes "vocabulary <json>" on stdin.
+nonisolated(unsafe) var vocabulary = Vocabulary()
+
+func loadVocabulary(_ args: [String]) {
+    var json = ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_VOCABULARY"] ?? ""
+    if let i = args.firstIndex(of: "--vocabulary") {
+        guard i + 1 < args.count else { fail("--vocabulary needs JSON") }
+        json = args[i + 1]
+    }
+    guard !json.isEmpty else { return }
+    guard let v = Vocabulary.parse(json) else { fail("--vocabulary is not valid JSON: \(json)") }
+    vocabulary = v
+}
+
+/// Removes --vocabulary and its value.
+func withoutVocabulary(_ args: [String]) -> [String] {
+    guard let i = args.firstIndex(of: "--vocabulary") else { return args }
+    var a = args
+    a.removeSubrange(i..<min(i + 2, a.count))
+    return a
+}
+
 /// The last recording, as heard (before normalizing), for checking a bad transcription.
 nonisolated var lastAudio: URL { History.dir.appendingPathComponent("last.wav") }
 
 /// Transcribes and returns an entry for a recording.
 func transcribe(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
-    let text = try await Transcriber.transcribe(samples: samples, with: manager)
+    let text = vocabulary.apply(try await Transcriber.transcribe(samples: samples, with: manager))
     return Entry(id: UUID().uuidString, date: Date(), duration: Double(samples.count) / 16000, text: text)
 }
 
@@ -155,6 +184,9 @@ func serve(_ args: [String]) async {
             } catch { emit(["event": "error", "message": "\(error)"]) }
         case "cancel":
             _ = capture.stop()
+        case let l where l.hasPrefix("vocabulary "):
+            if let v = Vocabulary.parse(String(l.dropFirst("vocabulary ".count))) { vocabulary = v }
+            else { emit(["event": "error", "message": "vocabulary is not valid JSON"]) }
         case "": break
         default: emit(["event": "error", "message": "unknown command \(line)"])
         }
@@ -177,7 +209,7 @@ func transcribeFiles(_ paths: [String]) async {
         let manager = try await Transcriber.load()
         for path in paths {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            let text = try await Transcriber.transcribe(url, with: manager)
+            let text = vocabulary.apply(try await Transcriber.transcribe(url, with: manager))
             let samples = (try? AudioDuration.seconds(url)) ?? 0
             let entry = Entry(id: UUID().uuidString, date: Date(), duration: samples, text: text)
             if !text.isEmpty { try History.append(entry) }
@@ -210,13 +242,19 @@ func history(_ args: [String]) {
     }
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
+let allArgs = Array(CommandLine.arguments.dropFirst())
+loadVocabulary(allArgs)
+let args = withoutVocabulary(allArgs)
 switch args.first {
 case "record": await record(Array(args.dropFirst()))
 case "serve": await serve(Array(args.dropFirst()))
 case "devices":
     for d in InputDevice.all() { print(d.name + (d.builtIn ? "\t(builtin)" : "")) }
 case "file": await transcribeFiles(Array(args.dropFirst()))
+case "correct":
+    let rest = args.dropFirst()
+    if rest.isEmpty { while let line = readLine() { print(vocabulary.apply(line)) } }
+    else { print(vocabulary.apply(rest.joined(separator: " "))) }
 case "history": history(Array(args.dropFirst()))
 case "last":
     guard let e = History.all().first else { exit(1) }

@@ -27,6 +27,18 @@ raymarch-transcribe history [--json] [--limit N]
 raymarch-transcribe last             # newest text
 raymarch-transcribe clear
 raymarch-transcribe path
+raymarch-transcribe correct "ray march"   # apply the vocabulary to text
+```
+
+## Vocabulary
+
+Spellings fixed in every transcription. `words` keep their spelling, matched in any case, with or
+without spaces or hyphens ("ray march" → "Raymarch"). `replacements` map the right spelling to what the
+model writes instead. Give it as JSON with `--vocabulary` or `$RAYMARCH_TRANSCRIBE_VOCABULARY`; `serve`
+also takes a `vocabulary <json>` line on stdin.
+
+```json
+{"words": ["Raymarch", "FluidAudio"], "replacements": {"Sylvan": ["silvan", "sylvain"]}}
 ```
 
 Recording uses the Mac's own microphone by default, so AirPods keep full audio quality. Quiet audio
@@ -47,6 +59,16 @@ enabled = true
 [hotkeys.commands]
 "transcribe:toggle" = "alt+t"          # start; press again to stop, transcribe and paste
 "transcribe:history" = "alt+shift+t"   # browse past transcriptions; Enter pastes one
+```
+
+Vocabulary in the Raymarch config (applied without a restart):
+
+```toml
+[extensions.transcribe]
+vocabulary = ["Raymarch", "FluidAudio", "TOML"]
+
+[extensions.transcribe.replacements]
+Sylvan = ["silvan", "sylvain"]
 ```
 
 The process that records needs microphone permission: Raymarch asks for it the first time.
