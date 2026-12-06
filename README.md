@@ -32,13 +32,18 @@ raymarch-transcribe correct "ray march"   # apply the vocabulary to text
 
 ## Vocabulary
 
-Spellings fixed in every transcription. `words` keep their spelling, matched in any case, with or
-without spaces or hyphens ("ray march" → "Raymarch"). `replacements` map the right spelling to what the
-model writes instead. Give it as JSON with `--vocabulary` or `$RAYMARCH_TRANSCRIBE_VOCABULARY`; `serve`
-also takes a `vocabulary <json>` line on stdin.
+Words the transcription bends toward: list them, nothing more. A second, small model (Parakeet CTC
+110M, ~100 MB, fetched once) listens for each word in the audio; a heard word spelled like it is
+replaced when the audio fits the vocabulary word better ("Telphibious" → "Talthybius", "types" →
+"Typst"). This is NVIDIA NeMo's CTC word spotting, through FluidAudio's vocabulary boosting. Then case,
+spaces and hyphens are fixed ("stormy seas" → "StormySeas"). Real words that sound like a listed word
+can be pulled toward it ("herder" → "Herdr"). Adds under 50 ms per recording.
+
+Give it as JSON with `--vocabulary` or `$RAYMARCH_TRANSCRIBE_VOCABULARY`; `serve` also takes a
+`vocabulary <json>` line on stdin. `correct` applies only the spelling pass.
 
 ```json
-{"words": ["Raymarch", "FluidAudio"], "replacements": {"Sylvan": ["silvan", "sylvain"]}}
+{"words": ["Raymarch", "Talthybius", "Typst"]}
 ```
 
 Recording uses the Mac's own microphone by default, so AirPods keep full audio quality. Quiet audio
@@ -65,10 +70,7 @@ Vocabulary in the Raymarch config (applied without a restart):
 
 ```toml
 [extensions.transcribe]
-vocabulary = ["Raymarch", "FluidAudio", "TOML"]
-
-[extensions.transcribe.replacements]
-Sylvan = ["silvan", "sylvain"]
+vocabulary = ["Raymarch", "Talthybius", "Typst"]
 ```
 
 The process that records needs microphone permission: Raymarch asks for it the first time.

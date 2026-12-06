@@ -20,19 +20,20 @@ enum Transcriber {
         return manager
     }
 
-    static func transcribe(_ url: URL, with manager: AsrManager) async throws -> String {
+    static func transcribe(_ url: URL, with manager: AsrManager, booster: Booster) async throws -> String {
         guard FileManager.default.fileExists(atPath: url.path) else { return "" }
-        return try await transcribe(samples: AudioConverter().resampleAudioFile(path: url.path), with: manager)
+        return try await transcribe(samples: AudioConverter().resampleAudioFile(path: url.path), with: manager, booster: booster)
     }
 
     /// 16 kHz mono samples.
-    static func transcribe(samples: [Float], with manager: AsrManager) async throws -> String {
+    static func transcribe(samples: [Float], with manager: AsrManager, booster: Booster) async throws -> String {
         guard samples.count >= 16000 / 4 else { return "" }   // under a quarter second
         // Silence padding on both ends: the model drops words that start or end right at the edge.
         let pad = [Float](repeating: 0, count: 16000 / 4)
         let input = pad + Audio.normalized(samples) + pad
         var state = try TdtDecoderState(decoderLayers: 2)
         let result = try await manager.transcribe(input, decoderState: &state)
-        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = await booster.correct(result.text, timings: result.tokenTimings ?? [], audio: input)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

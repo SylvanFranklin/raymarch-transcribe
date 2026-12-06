@@ -25,8 +25,9 @@ usage: raymarch-transcribe <command>
   path                where the history and models are
 
 Vocabulary (record, serve, file, correct): --vocabulary JSON, else $RAYMARCH_TRANSCRIBE_VOCABULARY;
-  {"words":["Raymarch"],"replacements":{"Sylvan":["silvan","sylvain"]}}. words keep their spelling in
-  any case, with or without spaces or hyphens; replacements fix what the model writes instead.
+  {"words":["Raymarch","Talthybius"]}. A second model (Parakeet CTC 110M, fetched once) listens for
+  each word and fixes what was misheard as it; then case, spaces and hyphens are fixed. correct
+  does only the spelling pass.
 
 Models: $RAYMARCH_TRANSCRIBE_MODELS, else ~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3
 Last recording as heard: <history dir>/last.wav
@@ -93,6 +94,7 @@ func device(_ args: [String]) -> InputDevice? {
 /// Spellings fixed in every transcription: --vocabulary JSON, else $RAYMARCH_TRANSCRIBE_VOCABULARY;
 /// serve also takes "vocabulary <json>" on stdin.
 nonisolated(unsafe) var vocabulary = Vocabulary()
+let booster = Booster()
 
 func loadVocabulary(_ args: [String]) {
     var json = ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_VOCABULARY"] ?? ""
@@ -118,7 +120,7 @@ nonisolated var lastAudio: URL { History.dir.appendingPathComponent("last.wav") 
 
 /// Transcribes and returns an entry for a recording.
 func transcribe(_ samples: [Float], with manager: AsrManager) async throws -> Entry {
-    let text = vocabulary.apply(try await Transcriber.transcribe(samples: samples, with: manager))
+    let text = try await Transcriber.transcribe(samples: samples, with: manager, booster: booster)
     return Entry(id: UUID().uuidString, date: Date(), duration: Double(samples.count) / 16000, text: text)
 }
 
@@ -185,7 +187,7 @@ func serve(_ args: [String]) async {
         case "cancel":
             _ = capture.stop()
         case let l where l.hasPrefix("vocabulary "):
-            if let v = Vocabulary.parse(String(l.dropFirst("vocabulary ".count))) { vocabulary = v }
+            if let v = Vocabulary.parse(String(l.dropFirst("vocabulary ".count))) { vocabulary = v; await booster.set(v) }
             else { emit(["event": "error", "message": "vocabulary is not valid JSON"]) }
         case "": break
         default: emit(["event": "error", "message": "unknown command \(line)"])
@@ -209,7 +211,7 @@ func transcribeFiles(_ paths: [String]) async {
         let manager = try await Transcriber.load()
         for path in paths {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            let text = vocabulary.apply(try await Transcriber.transcribe(url, with: manager))
+            let text = try await Transcriber.transcribe(url, with: manager, booster: booster)
             let samples = (try? AudioDuration.seconds(url)) ?? 0
             let entry = Entry(id: UUID().uuidString, date: Date(), duration: samples, text: text)
             if !text.isEmpty { try History.append(entry) }
@@ -245,6 +247,7 @@ func history(_ args: [String]) {
 let allArgs = Array(CommandLine.arguments.dropFirst())
 loadVocabulary(allArgs)
 let args = withoutVocabulary(allArgs)
+if args.first != "correct" { await booster.set(vocabulary) }
 switch args.first {
 case "record": await record(Array(args.dropFirst()))
 case "serve": await serve(Array(args.dropFirst()))
