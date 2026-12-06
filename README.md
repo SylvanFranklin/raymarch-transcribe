@@ -27,7 +27,7 @@ raymarch-transcribe history [--json] [--limit N]
 raymarch-transcribe last             # newest text
 raymarch-transcribe clear
 raymarch-transcribe path
-raymarch-transcribe correct "ray march"   # apply the vocabulary to text
+raymarch-transcribe correct "ray march"   # apply the vocabulary and the filler removal to text
 ```
 
 ## Vocabulary
@@ -45,6 +45,13 @@ Give it as JSON with `--vocabulary` or `$RAYMARCH_TRANSCRIBE_VOCABULARY`; `serve
 ```json
 {"words": ["Raymarch", "Talthybius", "Typst"]}
 ```
+
+## Fillers
+
+Verbal fillers are removed from every transcription: um, uh, uhm, er, erm, ah, hmm, mm, with the
+comma or full stop that goes with them ("So, um, I think, uh." → "So, I think."). "uh-huh" and "ER"
+stay. `--keep-fillers` or `$RAYMARCH_TRANSCRIBE_KEEP_FILLERS=1` keeps them; `serve` also takes a
+`fillers remove` or `fillers keep` line on stdin.
 
 Recording uses the Mac's own microphone by default, so AirPods keep full audio quality. Quiet audio
 is normalized and padded with silence before transcription. The last recording, as heard, is kept
@@ -71,6 +78,7 @@ Vocabulary in the Raymarch config (applied without a restart):
 ```toml
 [extensions.transcribe]
 vocabulary = ["Raymarch", "Talthybius", "Typst"]
+remove_fillers = true   # the default; false keeps um and uh
 ```
 
 The process that records needs microphone permission: Raymarch asks for it the first time.

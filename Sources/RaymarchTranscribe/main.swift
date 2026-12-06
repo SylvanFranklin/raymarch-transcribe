@@ -14,10 +14,11 @@ usage: raymarch-transcribe <command>
                       stdin lines start, stop, cancel; JSON lines out. --warm keeps the
                       microphone on between recordings: no start delay, and 0.3 s before
                       start is kept
-                      stdin "vocabulary <json>" sets the vocabulary
+                      stdin "vocabulary <json>" sets the vocabulary; "fillers remove" or
+                      "fillers keep" sets the filler removal
   devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
-  correct [text]      apply the vocabulary to text (else stdin)
+  correct [text]      apply the vocabulary and the filler removal to text (else stdin)
   history [--json] [--limit N]
                       past transcriptions, newest first
   last                the text of the newest transcription
@@ -28,6 +29,9 @@ Vocabulary (record, serve, file, correct): --vocabulary JSON, else $RAYMARCH_TRA
   {"words":["Raymarch","Talthybius"]}. A second model (Parakeet CTC 110M, fetched once) listens for
   each word and fixes what was misheard as it; then case, spaces and hyphens are fixed. correct
   does only the spelling pass.
+
+Fillers (record, serve, file, correct): um, uh, uhm, er, erm, ah, hmm and mm are removed, with their
+  comma or full stop. --keep-fillers or $RAYMARCH_TRANSCRIBE_KEEP_FILLERS=1 keeps them.
 
 Models: $RAYMARCH_TRANSCRIBE_MODELS, else ~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3
 Last recording as heard: <history dir>/last.wav
@@ -107,13 +111,20 @@ func loadVocabulary(_ args: [String]) {
     vocabulary = v
 }
 
-/// Removes --vocabulary and its value.
+/// Removes --vocabulary and its value, and --keep-fillers.
 func withoutVocabulary(_ args: [String]) -> [String] {
-    guard let i = args.firstIndex(of: "--vocabulary") else { return args }
-    var a = args
+    var a = args.filter { $0 != "--keep-fillers" }
+    guard let i = a.firstIndex(of: "--vocabulary") else { return a }
     a.removeSubrange(i..<min(i + 2, a.count))
     return a
 }
+
+/// Verbal fillers (um, uh) are removed from every transcription: --keep-fillers or
+/// $RAYMARCH_TRANSCRIBE_KEEP_FILLERS=1 keeps them; serve also takes "fillers remove|keep" on stdin.
+nonisolated(unsafe) var removeFillers = true
+
+/// The text passes after the acoustic one: spelling is done by the caller, this removes fillers.
+func clean(_ text: String) -> String { removeFillers ? Fillers.remove(text) : text }
 
 /// The last recording, as heard (before normalizing), for checking a bad transcription.
 nonisolated var lastAudio: URL { History.dir.appendingPathComponent("last.wav") }
@@ -189,6 +200,8 @@ func serve(_ args: [String]) async {
         case let l where l.hasPrefix("vocabulary "):
             if let v = Vocabulary.parse(String(l.dropFirst("vocabulary ".count))) { vocabulary = v; await booster.set(v) }
             else { emit(["event": "error", "message": "vocabulary is not valid JSON"]) }
+        case "fillers remove": removeFillers = true
+        case "fillers keep": removeFillers = false
         case "": break
         default: emit(["event": "error", "message": "unknown command \(line)"])
         }
@@ -246,6 +259,8 @@ func history(_ args: [String]) {
 
 let allArgs = Array(CommandLine.arguments.dropFirst())
 loadVocabulary(allArgs)
+removeFillers = !allArgs.contains("--keep-fillers")
+    && !["1", "true", "yes"].contains((ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_KEEP_FILLERS"] ?? "").lowercased())
 let args = withoutVocabulary(allArgs)
 if args.first != "correct" { await booster.set(vocabulary) }
 switch args.first {
@@ -256,8 +271,8 @@ case "devices":
 case "file": await transcribeFiles(Array(args.dropFirst()))
 case "correct":
     let rest = args.dropFirst()
-    if rest.isEmpty { while let line = readLine() { print(vocabulary.apply(line)) } }
-    else { print(vocabulary.apply(rest.joined(separator: " "))) }
+    if rest.isEmpty { while let line = readLine() { print(clean(vocabulary.apply(line))) } }
+    else { print(clean(vocabulary.apply(rest.joined(separator: " ")))) }
 case "history": history(Array(args.dropFirst()))
 case "last":
     guard let e = History.all().first else { exit(1) }

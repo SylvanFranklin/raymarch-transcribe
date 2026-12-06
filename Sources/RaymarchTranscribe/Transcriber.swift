@@ -34,6 +34,6 @@ enum Transcriber {
         var state = try TdtDecoderState(decoderLayers: 2)
         let result = try await manager.transcribe(input, decoderState: &state)
         let text = await booster.correct(result.text, timings: result.tokenTimings ?? [], audio: input)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
