@@ -14,10 +14,17 @@ enum Transcriber {
     }
 
     static func load() async throws -> AsrManager {
-        let models = try await AsrModels.load(from: modelDir, version: .v3)
-        let manager = AsrManager(config: .default)
-        try await manager.loadModels(models)
-        return manager
+        let tracker = ModelTracker.shared
+        do {
+            let models = try await AsrModels.load(from: modelDir, version: .v3, progressHandler: tracker.progress(for: .speech, scale: 2))
+            let manager = AsrManager(config: .default)
+            try await manager.loadModels(models)
+            tracker.set(.speech, .installed)
+            return manager
+        } catch {
+            tracker.set(.speech, Model.speech.installed ? .installed : .failed)
+            throw error
+        }
     }
 
     static func transcribe(_ url: URL, with manager: AsrManager, booster: Booster) async throws -> String {

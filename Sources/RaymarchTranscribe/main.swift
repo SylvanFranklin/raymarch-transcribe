@@ -24,6 +24,9 @@ usage: raymarch-transcribe <command>
   last                the text of the newest transcription
   clear               delete the history
   path                where the history and models are
+  models [--json]     the models and whether each is installed; a missing one is fetched from
+                      Hugging Face when it is first needed (record, serve, file), with its
+                      progress on stderr; serve writes {"event":"models",…} lines instead
 
 Vocabulary (record, serve, file, correct): --vocabulary JSON, else $RAYMARCH_TRANSCRIBE_VOCABULARY;
   {"words":["Raymarch","Talthybius"]}. A second model (Parakeet CTC 110M, fetched once) listens for
@@ -166,7 +169,9 @@ func record(_ args: [String]) async {
 /// Stays running for Raymarch with the models loaded and the device set up, so recording starts at once.
 /// Reads lines on stdin: "start", "stop" (after a tail that ends when the speaker is quiet, so the last
 /// word is kept without a fixed wait), "cancel".
-/// Writes JSON lines: {"event":"ready"}, {"event":"live","ms":N}, {"event":"done","entry":{…}},
+/// Writes JSON lines: {"event":"models","models":[…]} at the start and each time a model's state or
+/// download percent changes (state: installed, missing, downloading, preparing, failed),
+/// {"event":"ready"}, {"event":"live","ms":N}, {"event":"done","entry":{…}},
 /// {"event":"error","message":"…"}. Exits when stdin closes.
 func serve(_ args: [String]) async {
     setvbuf(stdout, nil, _IOLBF, 0)
@@ -175,12 +180,19 @@ func serve(_ args: [String]) async {
         print(String(decoding: data, as: UTF8.self))
     }
     let dev = device(args)
+    ModelTracker.shared.onChange = { all, _ in emit(["event": "models", "models": all.map(\.json)]) }
+    ModelTracker.shared.say()
+    // A missing model downloads while the permission question is open.
+    let loading = Task { try await Transcriber.load() }
     guard await Capture.permission() else { emit(["event": "error", "message": "no microphone permission"]); exit(1) }
     let capture: Capture
     do { capture = try Capture(device: dev, warm: args.contains("--warm")) } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
     capture.onLive = { ms in emit(["event": "live", "ms": ms]) }
     let manager: AsrManager
-    do { manager = try await Transcriber.load() } catch { emit(["event": "error", "message": "\(error)"]); exit(1) }
+    do { manager = try await loading.value } catch {
+        emit(["event": "error", "message": "\(Model.speech.name) did not load: \(error.localizedDescription)"])
+        exit(1)
+    }
     emit(["event": "ready", "device": capture.deviceName])
     for await line in stdinLines() {
         switch line.trimmingCharacters(in: .whitespaces) {
@@ -262,7 +274,14 @@ loadVocabulary(allArgs)
 removeFillers = !allArgs.contains("--keep-fillers")
     && !["1", "true", "yes"].contains((ProcessInfo.processInfo.environment["RAYMARCH_TRANSCRIBE_KEEP_FILLERS"] ?? "").lowercased())
 let args = withoutVocabulary(allArgs)
-if args.first != "correct" { await booster.set(vocabulary) }
+if args.first != "serve" {
+    ModelTracker.shared.onChange = { all, changed in
+        guard let s = all.first(where: { $0.model == changed }), s.state != .missing, s.state != .installed else { return }
+        FileHandle.standardError.write(Data((s.line + "\n").utf8))
+    }
+}
+if args.first == "models" { ModelTracker.shared.need(.vocabulary, !vocabulary.words.isEmpty) }
+else if args.first != "correct" { await booster.set(vocabulary) }
 switch args.first {
 case "record": await record(Array(args.dropFirst()))
 case "serve": await serve(Array(args.dropFirst()))
@@ -282,6 +301,15 @@ case "clear":
 case "path":
     print("history: \(History.file.path)")
     print("models:  \(Transcriber.modelDir.path)")
+case "models":
+    let all = ModelTracker.shared.all
+    if args.contains("--json") {
+        let data = (try? JSONSerialization.data(withJSONObject: all.map(\.json), options: [.sortedKeys])) ?? Data("[]".utf8)
+        print(String(decoding: data, as: UTF8.self))
+    } else {
+        for s in all { print(s.line) }
+        print("in \(Transcriber.modelDir.deletingLastPathComponent().path)")
+    }
 case "-h", "--help", "help": print(usage)
 default:
     FileHandle.standardError.write(Data((usage + "\n").utf8))

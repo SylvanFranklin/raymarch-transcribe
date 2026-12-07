@@ -13,7 +13,11 @@ From source: `make install` builds and copies raymarch-transcribe to `~/.local/b
 `make release VERSION=x.y.z` publishes a new version to the tap.
 
 Models load from `~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3`
-(`$RAYMARCH_TRANSCRIBE_MODELS` to change). FluidAudio fetches missing files on first use.
+(`$RAYMARCH_TRANSCRIBE_MODELS` to change). A missing model is fetched from Hugging Face on first use:
+Parakeet TDT 0.6B v3 (460 MB), and Parakeet CTC 110M (100 MB) when there is a vocabulary.
+`raymarch-transcribe models` shows which are installed. `record` and `file` write the download progress
+to stderr; `serve` writes `{"event":"models","models":[{"id","name","megabytes","needed","state","percent"}]}`
+lines, and Raymarch shows them and does not record until the models are ready.
 
 ## Use
 
@@ -27,6 +31,7 @@ raymarch-transcribe history [--json] [--limit N]
 raymarch-transcribe last             # newest text
 raymarch-transcribe clear
 raymarch-transcribe path
+raymarch-transcribe models [--json]  # the models and whether each is installed
 raymarch-transcribe correct "ray march"   # apply the vocabulary and the filler removal to text
 ```
 

@@ -52,7 +52,7 @@ struct Vocabulary: Codable, Equatable {
     }
 }
 
-/// The acoustic pass. Loads the CTC model (~100 MB, fetched once to
+/// The acoustic pass. Loads the CTC model (~100 MB, fetched once to the folder beside the speech model,
 /// ~/Library/Application Support/FluidAudio/Models) only when there are words.
 actor Booster {
     private(set) var vocabulary = Vocabulary()
@@ -65,6 +65,7 @@ actor Booster {
         vocabulary = v
         session = nil
         let words = v.words.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        ModelTracker.shared.need(.vocabulary, !words.isEmpty)
         guard !words.isEmpty else { building = nil; return }
         let previous = building
         building = Task { [weak self] in
@@ -76,7 +77,12 @@ actor Booster {
 
     private func build(_ words: [String]) async -> VocabularyBoostingSession? {
         do {
-            if ctc == nil { ctc = try await CtcModels.downloadAndLoad(variant: .ctc110m) }
+            if ctc == nil {
+                let tracker = ModelTracker.shared
+                ctc = try await CtcModels.downloadAndLoad(to: Model.vocabulary.directory, variant: .ctc110m,
+                                                          progressHandler: tracker.progress(for: .vocabulary, scale: 4))
+                tracker.set(.vocabulary, .installed)
+            }
             guard let ctc else { return nil }
             let context = CustomVocabularyContext(terms: words.map { CustomVocabularyTerm(text: $0) })
             // FluidAudio's defaults favour recall: a word that sounds like a vocabulary word ("herder",
@@ -85,6 +91,7 @@ actor Booster {
             session = s
             return s
         } catch {
+            if ctc == nil { ModelTracker.shared.set(.vocabulary, Model.vocabulary.installed ? .installed : .failed) }
             FileHandle.standardError.write(Data("raymarch-transcribe: vocabulary model: \(error)\n".utf8))
             return nil
         }
