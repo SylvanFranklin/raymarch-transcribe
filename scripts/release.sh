@@ -31,7 +31,7 @@ gh repo clone "$TAP" "$WORK" -- -q
 mkdir -p "$WORK/Formula"
 cat > "$WORK/Formula/raymarch-transcribe.rb" <<EOF
 class RaymarchTranscribe < Formula
-  desc "On-device speech to text for Raymarch with NVIDIA Parakeet TDT v3"
+  desc "On-device speech to text for Raymarch with Phonon-2 and NVIDIA Parakeet TDT v3"
   homepage "https://github.com/$REPO"
   url "https://github.com/$REPO/releases/download/v$VERSION/raymarch-transcribe-$VERSION-arm64.tar.gz"
   version "$VERSION"

@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -79,6 +80,12 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         return out
     }
 
+    /// The number of samples recorded so far.
+    var count: Int { lock.withLock { samples.count } }
+
+    /// What is recorded so far; the recording goes on.
+    func snapshot() -> [Float] { lock.withLock { samples } }
+
     /// Waits after the hotkey is let go so the last word is kept: at least 50 ms (audio still in flight),
     /// then until the last 150 ms are quiet, at most 300 ms. People mostly stop talking before they let go,
     /// so this is usually 50 ms, not a fixed 300.
@@ -131,12 +138,13 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
 enum Audio {
     /// Quiet speech (the built-in microphone at arm's length) comes out as "uh": raise its peak to
     /// about half scale, at most 20 times louder.
-    static func normalized(_ s: [Float]) -> [Float] {
-        let peak = s.reduce(Float(0)) { max($0, abs($1)) }
-        guard peak > 0 else { return s }
-        let gain = min(0.5 / peak, 20)
-        return gain > 1 ? s.map { $0 * gain } : s
-    }
+    static func normalized(_ s: [Float]) -> [Float] { scaled(s, by: gain(peak: peak(s))) }
+
+    static func peak(_ s: [Float]) -> Float { vDSP.maximumMagnitude(s) }
+
+    static func gain(peak: Float) -> Float { peak > 0 ? max(1, min(0.5 / peak, 20)) : 1 }
+
+    static func scaled(_ s: [Float], by gain: Float) -> [Float] { gain > 1 ? vDSP.multiply(gain, s) : s }
 
     /// Writes 16 kHz mono samples to a WAV file, for checking what was heard.
     static func write(_ s: [Float], to url: URL) {

@@ -4,28 +4,32 @@ import Foundation
 /// The models raymarch-transcribe runs. FluidAudio fetches a missing one from Hugging Face when it is
 /// first loaded.
 enum Model: String, CaseIterable, Sendable {
-    /// Parakeet TDT 0.6B v3: speech to text. Always needed.
+    /// Speech to text: Phonon-2, or the model $RAYMARCH_TRANSCRIBE_MODEL names. Always needed.
     case speech
+    /// Parakeet TDT 0.6B v3 for recordings longer than 15 s. Needed when the speech model is another.
+    case long
     /// Parakeet CTC 110M: listens for the vocabulary words. Needed only when there are words.
     case vocabulary
 
-    var name: String { self == .speech ? "Parakeet TDT 0.6B v3" : "Parakeet CTC 110M" }
+    var speech: Speech? { self == .speech ? Speech.current : self == .long ? .v3 : nil }
+    var name: String { speech?.name ?? "Parakeet CTC 110M" }
     /// Size of the download, for display.
-    var megabytes: Int { self == .speech ? 460 : 100 }
+    var megabytes: Int { speech?.megabytes ?? 100 }
 
     /// The vocabulary model is kept beside the speech model.
     var directory: URL {
         switch self {
-        case .speech: return Transcriber.modelDir
+        case .speech: return Transcriber.dir(Speech.current)
+        case .long: return Transcriber.dir(.v3)
         case .vocabulary:
-            return Transcriber.modelDir.deletingLastPathComponent()
+            return Transcriber.modelsDir
                 .appendingPathComponent(Repo.parakeetCtc110m.folderName, isDirectory: true)
         }
     }
 
     var installed: Bool {
         switch self {
-        case .speech: return AsrModels.modelsExist(at: directory, version: .v3)
+        case .speech, .long: return AsrModels.modelsExist(at: directory, version: speech?.version ?? .v3)
         case .vocabulary: return CtcModels.modelsExist(at: directory)
         }
     }
@@ -56,7 +60,7 @@ final class ModelTracker: @unchecked Sendable {
         var line: String {
             switch state {
             case .installed: return "\(model.name): installed"
-            case .missing: return "\(model.name): not installed (\(model.megabytes) MB)" + (needed ? "" : ", not needed without a vocabulary")
+            case .missing: return "\(model.name): not installed (\(model.megabytes) MB)" + (needed ? "" : model == .long ? ", not needed" : ", not needed without a vocabulary")
             case .downloading: return "\(model.name): downloading \(percent)% of \(model.megabytes) MB"
             case .preparing: return "\(model.name): preparing, the first time only"
             case .failed: return "\(model.name): download failed"
@@ -68,7 +72,7 @@ final class ModelTracker: @unchecked Sendable {
     /// Held from reading the statuses to the end of onChange, so changes are said in order.
     private let saying = NSLock()
     private var statuses: [Status] = Model.allCases.map {
-        Status(model: $0, state: $0.installed ? .installed : .missing, needed: $0 == .speech)
+        Status(model: $0, state: $0.installed ? .installed : .missing, needed: $0 == .speech || ($0 == .long && Speech.current != .v3))
     }
     /// All statuses, and the model that changed (nil: none, said on request).
     var onChange: (([Status], Model?) -> Void)?
