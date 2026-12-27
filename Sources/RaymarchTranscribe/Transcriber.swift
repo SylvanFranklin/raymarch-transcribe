@@ -33,6 +33,17 @@ struct Engine: Sendable {
 
     /// samples: as the model gets them, with the silence.
     func manager(for samples: Int) -> AsrManager { samples > ASRConstants.maxModelSamples ? long : short }
+
+    /// After an idle time the first use of an encoder can wait about 3 s for the Neural Engine, it seems for
+    /// each size (5, 10, 15 s) separately. Use each on silence while the speaker talks, so the wait overlaps
+    /// the recording. Skips a size the recording has outgrown.
+    func wake(for capture: Capture) async {
+        for seconds in Speech.current == .phonon2 ? [4, 9, 14] : [14] {
+            guard !Task.isCancelled else { return }
+            guard capture.count < 16000 * (seconds + 1), var state = try? TdtDecoderState(decoderLayers: 2) else { continue }
+            _ = try? await short.transcribe([Float](repeating: 0, count: 16000 * seconds), decoderState: &state)
+        }
+    }
 }
 
 enum Transcriber {

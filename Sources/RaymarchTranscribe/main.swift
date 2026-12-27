@@ -202,6 +202,7 @@ func serve(_ args: [String]) async {
     // A long recording is decoded while it is made: see Live.
     var live = Live()
     var previews: Task<Void, Never>?
+    var waking: Task<Void, Never>?
     func endPreviews() async {
         previews?.cancel()
         await previews?.value
@@ -210,12 +211,19 @@ func serve(_ args: [String]) async {
     for await line in stdinLines() {
         switch line.trimmingCharacters(in: .whitespaces) {
         case "start":
+            let previous = waking
+            previous?.cancel()
             await endPreviews()
             capture.start()
+            waking = Task {
+                await previous?.value   // one at a time: a use that has begun may not stop at once
+                await engine.wake(for: capture)
+            }
             let l = Live()
             live = l
             previews = Task { await l.follow(capture, with: engine) }
         case "stop":
+            waking?.cancel()   // the sizes not begun; one that has begun may go on
             await capture.tail()
             let samples = capture.stop()
             await endPreviews()
@@ -226,6 +234,7 @@ func serve(_ args: [String]) async {
                 try keep(entry, samples)   // after done: the text is pasted first
             } catch { emit(["event": "error", "message": "\(error)"]) }
         case "cancel":
+            waking?.cancel()
             _ = capture.stop()
             await endPreviews()
         case let l where l.hasPrefix("vocabulary "):
