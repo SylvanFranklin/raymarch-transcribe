@@ -15,7 +15,9 @@ usage: raymarch-transcribe <command>
                       microphone on between recordings: no start delay, and 0.3 s before
                       start is kept
                       stdin "vocabulary <json>" sets the vocabulary; "fillers remove" or
-                      "fillers keep" sets the filler removal
+                      "fillers keep" sets the filler removal; "bands <socket>" sends the loudness
+                      of 96 frequency bands, never samples, to a Unix datagram socket while the
+                      microphone is on; "bands off" stops
   devices             input devices
   file <audio>...     transcribe files (wav, m4a, mp3, flac) and add them to the history
   correct [text]      apply the vocabulary and the filler removal to text (else stdin)
@@ -198,7 +200,7 @@ func serve(_ args: [String]) async {
         emit(["event": "error", "message": "the speech models did not load: \(error.localizedDescription)"])
         exit(1)
     }
-    emit(["event": "ready", "device": capture.deviceName])
+    emit(["event": "ready", "device": capture.deviceName, "bands": true])
     // A long recording is decoded while it is made: see Live.
     var live = Live()
     var previews: Task<Void, Never>?
@@ -231,6 +233,9 @@ func serve(_ args: [String]) async {
         case let l where l.hasPrefix("vocabulary "):
             if let v = Vocabulary.parse(String(l.dropFirst("vocabulary ".count))) { vocabulary = v; await booster.set(v) }
             else { emit(["event": "error", "message": "vocabulary is not valid JSON"]) }
+        case "bands off": _ = capture.bands.send(to: nil)
+        case let l where l.hasPrefix("bands /"):
+            if !capture.bands.send(to: String(l.dropFirst("bands ".count))) { emit(["event": "error", "message": "the socket path is too long"]) }
         case "fillers remove": removeFillers = true
         case "fillers keep": removeFillers = false
         case "": break

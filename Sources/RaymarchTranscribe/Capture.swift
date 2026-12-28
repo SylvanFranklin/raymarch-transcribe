@@ -24,6 +24,8 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
     private static let prerollCount = 16000 * 3 / 10
     /// Called once per recording, when the first audio arrives: the microphone is live.
     var onLive: ((_ afterMs: Int) -> Void)?
+    /// Band levels for a visualizer, whenever the microphone runs.
+    let bands = Bands()
     let deviceName: String
 
     init(device: InputDevice?, warm: Bool = false) throws {
@@ -117,6 +119,7 @@ final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @un
         let bytes = CMBlockBufferGetDataLength(block)
         var chunk = [Float](repeating: 0, count: bytes / MemoryLayout<Float>.size)
         guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes, destination: &chunk) == kCMBlockBufferNoErr else { return }
+        bands.add(chunk)
         lock.lock()
         guard recording else {
             if warm {
